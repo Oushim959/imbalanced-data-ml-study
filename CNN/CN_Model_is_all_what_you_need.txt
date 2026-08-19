@@ -1,0 +1,251 @@
+Feature Extraction
+
+
+import os
+import numpy as np
+import pandas as pd
+from tqdm import tqdm
+import torch
+import torch.nn as nn
+from torchvision import datasets, models, transforms
+from torch.utils.data import DataLoader
+
+# ----------------------------
+# Set paths and configurations
+# ----------------------------
+BASE_DIRECTORY = r"C:\Users\ryukl\Downloads\ReadyCUDAsets"  # Your dataset directory
+OUTPUT_DIR = r"C:\Users\ryukl\Downloads\CNN_MODEL_ACCURACY_AND_FEATRESEXTRACTION"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(f"Using device: {DEVICE}")
+
+IMAGE_WIDTH, IMAGE_HEIGHT = 224, 224
+BATCH_SIZE = 32
+
+# ----------------------------
+# Data transformations
+# ----------------------------
+data_transforms = transforms.Compose([
+    transforms.Resize((IMAGE_WIDTH, IMAGE_HEIGHT)),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], 
+                         std=[0.229, 0.224, 0.225])
+])
+
+# Create dataset and dataloader
+dataset = datasets.ImageFolder(BASE_DIRECTORY, transform=data_transforms)
+dataloader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=4, pin_memory=True)
+
+# ----------------------------
+# Pre-trained model and feature extraction
+# ----------------------------
+model = models.resnet50(weights=models.ResNet50_Weights.IMAGENET1K_V2)  # Use latest weights
+model = nn.Sequential(*list(model.children())[:-1])  # Remove final classification layer
+model = model.to(DEVICE)
+model.eval()
+
+features_list = []
+labels_list = []
+
+print("Extracting features from images...")
+with torch.no_grad():
+    for inputs, labels in tqdm(dataloader):
+        inputs = inputs.to(DEVICE)
+        feats = model(inputs)
+        feats = feats.view(feats.size(0), -1)  # Flatten features
+        features_list.append(feats.cpu())
+        labels_list.extend(labels.cpu().numpy())
+
+features = torch.cat(features_list).numpy()
+labels = np.array(labels_list)
+
+print("Feature extraction done!")
+print("Features shape:", features.shape)
+print("Labels shape:", labels.shape)
+
+# Save features to CSV
+features_df = pd.DataFrame(features)
+features_df['label'] = labels
+csv_path = os.path.join(OUTPUT_DIR, "features_with_labels.csv")
+features_df.to_csv(csv_path, index=False)
+print(f"Features with labels saved to {csv_path}")
+
+
+
+
+Random Forest with Hyperparameter:
+
+
+import pandas as pd
+import numpy as np
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split, RandomizedSearchCV
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from imblearn.over_sampling import SMOTE
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.stats import randint
+
+# ----------------------------
+# Data loading
+# ----------------------------
+csv_path = r"C:\Users\96658\feature_extracted_refined\features_with_labels1.csv"
+loaded_df = pd.read_csv(csv_path)
+X = loaded_df.drop('label', axis=1).values
+y = loaded_df['label'].values
+
+# Split before SMOTE
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+# Apply SMOTE
+sm = SMOTE(random_state=42)
+X_train_res, y_train_res = sm.fit_resample(X_train, y_train)
+
+# ----------------------------
+# Randomized Search for Hyperparameter Tuning
+# ----------------------------
+param_distributions = {
+    'n_estimators': randint(100, 300),
+    'max_depth': [None, 10, 20],
+    'min_samples_split': randint(2, 10),
+    'min_samples_leaf': randint(1, 5),
+    'max_features': ['auto', 'sqrt']
+}
+
+clf = RandomForestClassifier(random_state=42)
+n_iter_search = 30
+
+# Set verbose=3 to see detailed progress messages
+random_search = RandomizedSearchCV(estimator=clf,
+                                   param_distributions=param_distributions,
+                                   n_iter=n_iter_search,
+                                   cv=3,
+                                   scoring='accuracy',
+                                   n_jobs=-1,
+                                   random_state=42,
+                                   verbose=3)  # Increased verbosity
+
+print("Performing Randomized Search for hyperparameter tuning...")
+random_search.fit(X_train_res, y_train_res)
+
+best_clf = random_search.best_estimator_
+print("Best parameters found:", random_search.best_params_)
+
+# Evaluate on the test set
+y_pred = best_clf.predict(X_test)
+
+# Accuracy
+acc = accuracy_score(y_test, y_pred)
+print(f"Test Accuracy: {acc:.4f}")
+
+# Classification report
+print("\nClassification Report:")
+print(classification_report(y_test, y_pred))
+
+# Confusion matrix
+print("\nConfusion Matrix:")
+cm = confusion_matrix(y_test, y_pred)
+plt.figure(figsize=(5,4))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues')
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.title("Confusion Matrix RF")
+plt.tight_layout()
+plt.show()
+
+
+
+Oversampling for class 1
+
+
+import os
+import cv2
+import numpy as np
+from PIL import Image
+from math import ceil
+import albumentations as A
+import hashlib
+
+# Input and output directories
+benign_dir = r"C:\Users\ryukl\Downloads\CUDADATASETS\class_1"
+output_dir = r"C:\Users\ryukl\Downloads\Oversampled_bengin"
+os.makedirs(output_dir, exist_ok=True)
+
+# Target number of augmented images
+target_count = 20000
+
+# Gather all benign images
+benign_images = [f for f in os.listdir(benign_dir) if f.lower().endswith(
+    ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff')
+)]
+if not benign_images:
+    raise ValueError("No images found in the specified directory.")
+
+# Calculate how many augmentations per image
+num_aug_per_image = ceil(target_count / len(benign_images))
+
+# Albumentations transform pipeline
+transform = A.Compose([
+    A.HorizontalFlip(p=0.5),
+    A.VerticalFlip(p=0.5),
+    A.ShiftScaleRotate(
+        shift_limit=0.1,
+        scale_limit=0.2,
+        rotate_limit=30,
+        border_mode=cv2.BORDER_REFLECT_101,
+        p=0.8
+    ),
+    A.RandomBrightnessContrast(
+        brightness_limit=0.2,
+        contrast_limit=0.2,
+        p=0.8
+    ),
+    A.HueSaturationValue(
+        hue_shift_limit=20,
+        sat_shift_limit=30,
+        val_shift_limit=20,
+        p=0.7
+    )
+], p=1.0)
+
+# Dictionary to store hashes of generated images to avoid duplicates
+generated_hashes = {}
+
+count = 0
+for img_name in benign_images:
+    # If we already reached our target, break
+    if count >= target_count:
+        break
+
+    src_path = os.path.join(benign_dir, img_name)
+    image = Image.open(src_path).convert("RGB")
+    image_np = np.array(image)
+    
+    aug_made = 0
+    attempts = 0
+    max_attempts = num_aug_per_image * 50  # to prevent infinite loop
+    
+    while aug_made < num_aug_per_image and count < target_count:
+        if attempts > max_attempts:
+            print(f"Warning: Could not produce enough unique images for {img_name}. Consider more variety or increase max_attempts.")
+            break
+        
+        augmented = transform(image=image_np)
+        aug_image = augmented['image']
+        
+        # Hash check
+        img_hash = hashlib.md5(aug_image.tobytes()).hexdigest()
+        if img_hash not in generated_hashes:
+            generated_hashes[img_hash] = True
+            base_name, ext = os.path.splitext(img_name)
+            new_img_name = f"{base_name}_aug_{aug_made}{ext}"
+            dst_path = os.path.join(output_dir, new_img_name)
+            Image.fromarray(aug_image).save(dst_path)
+            
+            aug_made += 1
+            count += 1
+        
+        attempts += 1
+
+print(f"Done! Created {count} unique augmented images in: {output_dir}")
